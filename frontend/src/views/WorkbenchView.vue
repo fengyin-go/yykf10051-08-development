@@ -59,8 +59,7 @@
               @click="runAction(action, row)"
             >
               {{ action }}
-            </button>
-          </td>
+            </button>          </td>
         </tr>
         <tr v-if="!rows.length">
           <td :colspan="meta.fields.length + 2" class="empty-state">
@@ -115,14 +114,26 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
-const stats = computed(() => [
-  { label: meta.metrics[0], value: total.value },
-  { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
-  {
-    label: meta.metrics[2],
-    value: rows.value.filter((row) => row.status === (meta.statuses.includes('已确认') ? '已确认' : meta.statuses[meta.statuses.length - 1])).length,
-  },
-])
+const stats = computed(() => {
+  if (meta.key === 'fundwindow') {
+    return [
+      { label: meta.metrics[0], value: total.value },
+      { label: meta.metrics[1], value: rows.value.filter((row) => row.status === '启用中').length },
+      {
+        label: meta.metrics[2],
+        value: rows.value.reduce((sum, row) => sum + Number(row['排队方案数'] ?? 0), 0),
+      },
+    ]
+  }
+  return [
+    { label: meta.metrics[0], value: total.value },
+    { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
+    {
+      label: meta.metrics[2],
+      value: rows.value.filter((row) => row.status === (meta.statuses.includes('已确认') ? '已确认' : meta.statuses[meta.statuses.length - 1])).length,
+    },
+  ]
+})
 const statusSummary = computed(() =>
   meta.statuses.map((status) => ({
     status,
@@ -168,12 +179,28 @@ async function submitCreate() {
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
+    const params = await collectActionParams(action)
+    const result = await applyAction(meta.key, Number(row.id), action, params)
     if (!result.ok) throw new Error(result.message)
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
   }
+}
+
+async function collectActionParams(
+  action: string,
+): Promise<Record<string, string | number>> {
+  const amountActions = meta.amountActions ?? []
+  if (!amountActions.includes(action)) return {}
+  const field = action === '支出落账' ? '支出金额' : '补款金额'
+  const input = window.prompt(`请输入${action}的${field}`)
+  if (input === null) throw new Error('已取消操作')
+  const trimmed = input.trim()
+  if (!trimmed || Number.isNaN(Number(trimmed))) {
+    throw new Error(`${field}必须是有效金额`)
+  }
+  return { [field]: trimmed }
 }
 
 let requestNumber = 0

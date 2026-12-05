@@ -31,17 +31,25 @@ class Store:
         return sqlite3.connect(self.path, timeout=10)
 
     @contextmanager
-    def edit(self, module):
+    def edit(self, module, extra_modules=()):
+        """单模块或跨模块写事务。
+
+        BEGIN IMMEDIATE 先拿写锁，同一养护窗口的并发占款确认在此串行化：
+        后到的事务一定读到先到事务提交后的余额，避免两笔方案同时占用同一笔钱。
+        主模块与 extra_modules 的记录在同一快照内修改，随同一个事务提交或回滚。
+        """
+        modules = [module, *extra_modules]
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            records = self.read(db, module)
-            token = self.active.set((db, module, records))
+            snapshots = {name: self.read(db, name) for name in modules}
+            token = self.active.set((db, module, snapshots[module], snapshots))
             try:
                 yield
-                db.execute(
-                    "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
-                )
+                for name, records in snapshots.items():
+                    db.execute(
+                        "UPDATE modules SET records=? WHERE name=?",
+                        (json.dumps(records, ensure_ascii=False), name),
+                    )
             finally:
                 self.active.reset(token)
 
@@ -58,10 +66,22 @@ class Store:
     def rows(self, module):
         active = self.active.get()
         if active:
-            db, current, records = active
-            return records if module == current else self.read(db, module)
+            db, current, records, snapshots = active
+            if module in snapshots:
+                return snapshots[module]
+            return self.read(db, module)
         with closing(self.connect()) as db:
             return self.read(db, module)
+
+    def touch_module(self, module):
+        """确保跨模块事务里的目标模块在 modules 表中有一行，供事务结束时 UPDATE。"""
+        active = self.active.get()
+        if active is None:
+            return
+        db, _current, _records, snapshots = active
+        if module not in snapshots:
+            snapshots[module] = self.read(db, module)
+        db.execute("INSERT OR IGNORE INTO modules VALUES (?,?)", (module, "[]"))
 
     def find(self, module, entry_id):
         return next((row for row in self.rows(module) if row["id"] == entry_id), None)
